@@ -1,0 +1,10 @@
+.vs/
+bin/
+obj/
+x64/
+*.user
+
+# local screenshots and recordings
+*.bmp
+*.mp4
+screenshot*.png
