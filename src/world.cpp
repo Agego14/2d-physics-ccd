@@ -46,6 +46,38 @@ bool slabInterval(float p, float d, float lo, float hi, float& tIn, float& tOut)
     return tIn <= tOut;
 }
 
+// CCD для AABB: за какое время t ∈ [0, dt] движущееся тело коснётся цели.
+// Идея (сумма Минковского): увеличиваем цель на размер тела и пускаем по ней
+// левый верхний угол. Для каждой оси считаем интервалы входа и выхода:
+//   вход — максимум входов по X и Y, выход — минимум выходов.
+// Если вход позже выхода, тела разминулись. Время входа и ось входа дают
+// момент контакта и нормаль. Возвращает -1, если контакта нет.
+float sweepBox(const Body& b, const sf::FloatRect& target, const sf::Vector2f& targetVel, float dt,
+               sf::Vector2f& normal) {
+    const float dx = (b.vel.x - targetVel.x) * dt;
+    const float dy = (b.vel.y - targetVel.y) * dt;
+
+    // Цель расширяем на размер тела — дальше движется точка (левый верхний угол).
+    float inX = -1e9f;
+    float outX = 1e9f;
+    float inY = -1e9f;
+    float outY = 1e9f;
+
+    if (!slabInterval(b.box.left, dx, target.left - b.box.width, target.left + target.width, inX, outX))
+        return -1.f;
+    if (!slabInterval(b.box.top, dy, target.top - b.box.height, target.top + target.height, inY, outY))
+        return -1.f;
+
+    const float tEnter = std::max(inX, inY);
+    if (tEnter < 0.f || tEnter > 1.f) return -1.f;
+
+    normal = (inX > inY) ? sf::Vector2f{dx > 0.f ? 1.f : -1.f, 0.f}
+                         : sf::Vector2f{0.f, dy > 0.f ? 1.f : -1.f};
+
+    if (b.vel.x * normal.x + b.vel.y * normal.y <= 0.f) return -1.f;  // уже расходимся
+    return tEnter * dt;
+}
+
 // Выталкивание из неподвижной стенки + отражение скорости.
 // Ось выбираем по форме опоры, а не по минимальному перекрытию:
 // у пола перекрытие по X огромное, но выталкивать надо вверх.
@@ -163,6 +195,83 @@ void integrate(std::vector<Body>& group, const std::vector<sf::FloatRect>& walls
     resolveOverlaps(group, walls, world, others);
 }
 
+// ------------------------------- CCD --------------------------------------
+
+// Результат поиска столкновения: время, нормаль и с кем именно.
+struct Hit {
+    float time = -1.f;
+    sf::Vector2f normal;
+    Body* body = nullptr;
+};
+
+// Проверить одну цель и запомнить её, если она ближе всех найденных.
+void considerHit(const Body& b, const sf::FloatRect& rect, Body* body, float dt, Hit& best) {
+    sf::Vector2f n;
+    const float t = sweepBox(b, rect, {0.f, 0.f}, dt, n);
+    if (t < 0.f) return;
+    if (best.time >= 0.f && t >= best.time) return;
+    best.time = t;
+    best.normal = n;
+    best.body = body;
+}
+
+// Самое раннее столкновение снаряда: стенки, обычные тела, другие снаряды.
+// Цели считаем неподвижными на время поиска — шаг короткий, ошибка мала.
+Hit findHit(const Body& b, World& w, float dt) {
+    Hit best;
+    for (const sf::FloatRect& wall : w.walls) considerHit(b, wall, nullptr, dt, best);
+    for (Body& o : w.normal) considerHit(b, o.box, &o, dt, best);
+    for (Body& o : w.fast) {
+        if (&o != &b) considerHit(b, o.box, &o, dt, best);
+    }
+    return best;
+}
+
+// CCD-шаг: движемся от контакта к контакту.
+// Нашли ближайший момент столкновения → перенесли тело туда → применили импульс →
+// посчитали остаток времени и повторили. Если контактов больше нет, остаток шага
+// просто интегрируется. Так быстрый снаряд не может «перепрыгнуть» стенку.
+void stepCCD(Body& b, World& world, float dt) {
+    b.prevPos = {b.box.left, b.box.top};
+    b.vel.y += GRAVITY * dt;
+
+    float left = dt;
+    for (int iter = 0; iter < 8 && left > 1e-4f; ++iter) {
+        const Hit hit = findHit(b, world, left);
+        if (hit.time < 0.f) {
+            b.box.left += b.vel.x * left;
+            b.box.top += b.vel.y * left;
+            return;
+        }
+
+        b.box.left += b.vel.x * hit.time;
+        b.box.top += b.vel.y * hit.time;
+        b.box.left -= hit.normal.x * 0.01f;  // чуть отодвинуться от поверхности
+        b.box.top -= hit.normal.y * 0.01f;
+
+        const sf::Vector2f otherVel = hit.body ? hit.body->vel : sf::Vector2f{0.f, 0.f};
+        const float total = b.invMass() + (hit.body ? hit.body->invMass() : 0.f);
+        const float vn = (b.vel.x - otherVel.x) * hit.normal.x + (b.vel.y - otherVel.y) * hit.normal.y;
+        if (vn > 0.f) {
+            const float e = bounce(vn, b.restitution(), std::fabs(hit.normal.y) > 0.5f);
+            const float j = (1.f + e) * vn / total;
+            b.vel -= hit.normal * (j * b.invMass());
+            if (!hit.body && std::fabs(hit.normal.x) > 0.5f) b.bounced = true;
+            if (hit.body) {
+                hit.body->vel += hit.normal * (j * hit.body->invMass());
+                if (!hit.body->fast) ++world.fastNormalHits;
+            }
+        }
+
+        left -= hit.time;
+    }
+
+    if (left > 0.f) {  // исчерпали итерации — доинтегрируем остаток
+        b.box.left += b.vel.x * left;
+        b.box.top += b.vel.y * left;
+    }
+}
+
 // ------------------------------- сцены ------------------------------------
 
 Body makeBody(float x, float y, float w, float h, bool fast) {
@@ -253,8 +362,14 @@ void World::load(Scene s) {
 //           за подшаг снаряд проходит в 4 раза меньше и стенку не пропускает.
 // CCD: обычные тела как в discrete, снаряды — через sweepBox (точный момент контакта).
 void World::step(float dt) {
-    integrate(normal, walls, dt, *this);
-    integrate(fast, walls, dt, *this, &normal);
+    if (mode == Mode::CCD) {
+        integrate(normal, walls, dt, *this);
+        for (Body& b : fast) stepCCD(b, *this, dt);
+        resolveOverlaps(fast, walls, *this, &normal);
+    } else {
+        integrate(normal, walls, dt, *this);
+        integrate(fast, walls, dt, *this, &normal);
+    }
 
     // Туннелирование: центр снаряда сменил сторону тонкой стенки за один тик.
     if (scene == Scene::Wall) {
