@@ -362,7 +362,10 @@ void World::load(Scene s) {
 //           за подшаг снаряд проходит в 4 раза меньше и стенку не пропускает.
 // CCD: обычные тела как в discrete, снаряды — через sweepBox (точный момент контакта).
 void World::step(float dt) {
-    if (mode == Mode::CCD) {
+    if (mode == Mode::MultiRate) {
+        integrate(normal, walls, dt, *this);
+        for (int i = 0; i < SUBSTEPS; ++i) integrate(fast, walls, dt / SUBSTEPS, *this, &normal);
+    } else if (mode == Mode::CCD) {
         integrate(normal, walls, dt, *this);
         for (Body& b : fast) stepCCD(b, *this, dt);
         resolveOverlaps(fast, walls, *this, &normal);

@@ -56,7 +56,8 @@ int main() {
             switch (event.key.code) {
                 case sf::Keyboard::Escape: window.close(); break;
                 case sf::Keyboard::Num1: world.mode = Mode::Discrete; world.load(world.scene); accumulator = 0.f; break;
-                case sf::Keyboard::Num2: world.mode = Mode::CCD; world.load(world.scene); accumulator = 0.f; break;
+                case sf::Keyboard::Num2: world.mode = Mode::MultiRate; world.load(world.scene); accumulator = 0.f; break;
+                case sf::Keyboard::Num3: world.mode = Mode::CCD; world.load(world.scene); accumulator = 0.f; break;
                 case sf::Keyboard::Num4: world.load(Scene::Wall); accumulator = 0.f; break;
                 case sf::Keyboard::Num5: world.load(Scene::Pair); accumulator = 0.f; break;
                 case sf::Keyboard::Num6: world.load(Scene::Columns); accumulator = 0.f; break;

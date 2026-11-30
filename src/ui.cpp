@@ -176,7 +176,7 @@ void drawUi(sf::RenderWindow& window, const sf::Font& font, const World& world, 
           << "   ·   240 Гц/кадр: " << std::setprecision(1) << fastPerFrame;
     drawText(window, font, stats.str(), 13, 20.f, 666.f, COL_DIM);
 
-    drawText(window, font, "1–2 — режим   ·   4–9 — сцена   ·   R — сброс   ·   Space — пауза",
+    drawText(window, font, "1–3 — режим   ·   4–9 — сцена   ·   R — сброс   ·   Space — пауза",
              13, 20.f, 694.f, COL_DIM);
 
     if (paused) drawText(window, font, "ПАУЗА", 13, WIDTH - 80.f, 638.f, COL_RED);
